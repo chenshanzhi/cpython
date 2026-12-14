@@ -934,6 +934,13 @@ BOLT_BINARIES
 MERGE_FDATA
 LLVM_BOLT
 PREBOLT_RULE
+CSPGO_CS_PROF_FILE
+CSPGO_BASE_PROF_FILE
+CSPGO_FINAL_PROF_MERGER
+CSPGO_BASE_PROF_MERGER
+CSPGO_FINAL_PROF_USE_FLAG
+CSPGO_CS_PROF_GEN_FLAG
+CSPGO_BASE_PROF_GEN_FLAG
 LLVM_PROF_FOUND
 LLVM_PROFDATA
 LLVM_PROF_ERR
@@ -1874,7 +1881,8 @@ Optional Features:
   --disable-gil           enable support for running without the GIL (default
                           is no)
   --enable-pystats        enable internal statistics gathering (default is no)
-  --enable-optimizations  enable expensive, stable optimizations (PGO, etc.)
+  --enable-optimizations[yes|no|pgo|cspgo]
+                          enable expensive, stable optimizations (PGO, etc.)
                           (default is no)
   --enable-bolt           enable usage of the llvm-bolt post-link optimizer
                           (default is no)
@@ -8892,22 +8900,44 @@ fi
 
 
 Py_OPT='false'
+Py_OPT_POLICY='none'
 { printf "%s\n" "$as_me:${as_lineno-$LINENO}: checking for --enable-optimizations" >&5
 printf %s "checking for --enable-optimizations... " >&6; }
 # Check whether --enable-optimizations was given.
 if test ${enable_optimizations+y}
 then :
   enableval=$enable_optimizations;
-if test "$enableval" != no
-then
-  Py_OPT='true'
-  { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: yes" >&5
-printf "%s\n" "yes" >&6; };
-else
-  Py_OPT='false'
-  { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: no" >&5
-printf "%s\n" "no" >&6; };
-fi
+case "$enableval" in
+    yes)
+        Py_OPT='true'
+        Py_OPT_POLICY='pgo'
+        { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: yes" >&5
+printf "%s\n" "yes" >&6; }
+        ;;
+    no)
+        Py_OPT='false'
+        Py_OPT_POLICY='none'
+        { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: no" >&5
+printf "%s\n" "no" >&6; }
+        ;;
+    pgo)
+        Py_OPT='true'
+        Py_OPT_POLICY='pgo'
+        { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: yes" >&5
+printf "%s\n" "yes" >&6; }
+        ;;
+    cspgo)
+        Py_OPT='true'
+        Py_OPT_POLICY='cspgo'
+        { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: yes" >&5
+printf "%s\n" "yes" >&6; }
+        ;;
+    *)
+        Py_OPT='false'
+        as_fn_error $? "unknown optimizations option: '$enableval'" "$LINENO" 5
+        ;;
+esac
+
 else case e in #(
   e) { printf "%s\n" "$as_me:${as_lineno-$LINENO}: result: no" >&5
 printf "%s\n" "no" >&6; } ;;
@@ -8923,11 +8953,19 @@ if test "$Py_OPT" = 'true' ; then
 printf "%s\n" "$as_me: WARNING: CFLAGS contains -O0 which may conflict with --enable-optimizations. Consider removing -O0 from CFLAGS for optimal performance." >&2;}
       ;;
   esac
+
   # Intentionally not forcing Py_LTO='true' here.  Too many toolchains do not
   # compile working code using it and both test_distutils and test_gdb are
   # broken when you do manage to get a toolchain that works with it.  People
   # who want LTO need to use --with-lto themselves.
-  DEF_MAKE_ALL_RULE="profile-opt"
+  if test "$Py_OPT_POLICY" = "cspgo"; then
+    if test "${ac_cv_cc_name}" != "clang"; then
+      as_fn_error $? "Clang is required for a --enable-optimizations=cspgo build." "$LINENO" 5
+    fi
+    DEF_MAKE_ALL_RULE="cspgo-opt"
+  else
+    DEF_MAKE_ALL_RULE="profile-opt"
+  fi
   REQUIRE_PGO="yes"
   DEF_MAKE_RULE="build_all"
   if test "x$ac_cv_gcc_compat" = xyes
@@ -9601,6 +9639,13 @@ else
 fi
 
 
+
+
+
+
+
+
+
 if test -n "${LLVM_PROFDATA}" -a -x "${LLVM_PROFDATA}"
 then
   LLVM_PROF_FOUND="found"
@@ -9746,6 +9791,17 @@ fi
     LLVM_PROF_FILE=""
     ;;
 esac
+
+# CSPGO optimization.
+if test "$Py_OPT_POLICY" = "cspgo"; then
+  CSPGO_BASE_PROF_GEN_FLAG="-fprofile-generate"
+  CSPGO_CS_PROF_GEN_FLAG="-fprofile-use=\"\$(shell pwd)/cspgo-profiles/base.profclangd\" -fcs-profile-generate"
+  CSPGO_FINAL_PROF_USE_FLAG="-fprofile-use=\"\$(shell pwd)/cspgo-profiles/combined.profclangd\""
+  CSPGO_BASE_PROF_MERGER=" ${LLVM_PROFDATA} merge -output=\"\$(shell pwd)/cspgo-profiles/base.profclangd\" \"\$(shell pwd)\"/cspgo-profiles/base/*.profclangr "
+  CSPGO_FINAL_PROF_MERGER=" ${LLVM_PROFDATA} merge -output=\"\$(shell pwd)/cspgo-profiles/combined.profclangd\" \"\$(shell pwd)\"/cspgo-profiles/base.profclangd \"\$(shell pwd)\"/cspgo-profiles/cs/*.profclangr "
+  CSPGO_BASE_PROF_FILE="LLVM_PROFILE_FILE=\"\$(shell pwd)/cspgo-profiles/base/code-%p.profclangr\""
+  CSPGO_CS_PROF_FILE="LLVM_PROFILE_FILE=\"\$(shell pwd)/cspgo-profiles/cs/code-%p.profclangr\""
+fi
 
 # BOLT optimization. Always configured after PGO since it always runs after PGO.
 Py_BOLT='false'

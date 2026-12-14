@@ -2068,19 +2068,39 @@ fi
 AC_SUBST([DEF_MAKE_ALL_RULE])
 AC_SUBST([DEF_MAKE_RULE])
 Py_OPT='false'
+Py_OPT_POLICY='none'
 AC_MSG_CHECKING([for --enable-optimizations])
 AC_ARG_ENABLE([optimizations], AS_HELP_STRING(
-                [--enable-optimizations],
+                [--enable-optimizations@<:@yes|no|pgo|cspgo@:>@],
                 [enable expensive, stable optimizations (PGO, etc.) (default is no)]),
 [
-if test "$enableval" != no
-then
-  Py_OPT='true'
-  AC_MSG_RESULT([yes]);
-else
-  Py_OPT='false'
-  AC_MSG_RESULT([no]);
-fi],
+case "$enableval" in
+    yes)
+        Py_OPT='true'
+        Py_OPT_POLICY='pgo'
+        AC_MSG_RESULT([yes])
+        ;;
+    no)
+        Py_OPT='false'
+        Py_OPT_POLICY='none'
+        AC_MSG_RESULT([no])
+        ;;
+    pgo)
+        Py_OPT='true'
+        Py_OPT_POLICY='pgo'
+        AC_MSG_RESULT([yes])
+        ;;
+    cspgo)
+        Py_OPT='true'
+        Py_OPT_POLICY='cspgo'
+        AC_MSG_RESULT([yes])
+        ;;
+    *)
+        Py_OPT='false'
+        AC_MSG_ERROR([unknown optimizations option: '$enableval'])
+        ;;
+esac
+],
 [AC_MSG_RESULT([no])])
 
 if test "$Py_OPT" = 'true' ; then
@@ -2092,11 +2112,19 @@ if test "$Py_OPT" = 'true' ; then
         Consider removing -O0 from CFLAGS for optimal performance.])])
       ;;
   esac
+
   # Intentionally not forcing Py_LTO='true' here.  Too many toolchains do not
   # compile working code using it and both test_distutils and test_gdb are
   # broken when you do manage to get a toolchain that works with it.  People
   # who want LTO need to use --with-lto themselves.
-  DEF_MAKE_ALL_RULE="profile-opt"
+  if test "$Py_OPT_POLICY" = "cspgo"; then
+    if test "${ac_cv_cc_name}" != "clang"; then
+      AC_MSG_ERROR([Clang is required for a --enable-optimizations=cspgo build.])
+    fi
+    DEF_MAKE_ALL_RULE="cspgo-opt"
+  else
+    DEF_MAKE_ALL_RULE="profile-opt"
+  fi
   REQUIRE_PGO="yes"
   DEF_MAKE_RULE="build_all"
   AS_VAR_IF([ac_cv_gcc_compat], [yes], [
@@ -2319,6 +2347,13 @@ AC_SUBST([LLVM_PROF_ERR])
 AC_SUBST([LLVM_PROFDATA])
 AC_PATH_TOOL([LLVM_PROFDATA], [llvm-profdata], [''], [${llvm_path}])
 AC_SUBST([LLVM_PROF_FOUND])
+AC_SUBST([CSPGO_BASE_PROF_GEN_FLAG])
+AC_SUBST([CSPGO_CS_PROF_GEN_FLAG])
+AC_SUBST([CSPGO_FINAL_PROF_USE_FLAG])
+AC_SUBST([CSPGO_BASE_PROF_MERGER])
+AC_SUBST([CSPGO_FINAL_PROF_MERGER])
+AC_SUBST([CSPGO_BASE_PROF_FILE])
+AC_SUBST([CSPGO_CS_PROF_FILE])
 if test -n "${LLVM_PROFDATA}" -a -x "${LLVM_PROFDATA}"
 then
   LLVM_PROF_FOUND="found"
@@ -2402,6 +2437,26 @@ case "$ac_cv_cc_name" in
     LLVM_PROF_FILE=""
     ;;
 esac
+
+# CSPGO optimization.
+if test "$Py_OPT_POLICY" = "cspgo"; then
+  CSPGO_BASE_PROF_GEN_FLAG="-fprofile-generate"
+  CSPGO_CS_PROF_GEN_FLAG="-fprofile-use=\"\$(shell pwd)/cspgo-profiles/base.profclangd\" -fcs-profile-generate"
+  CSPGO_FINAL_PROF_USE_FLAG="-fprofile-use=\"\$(shell pwd)/cspgo-profiles/combined.profclangd\""
+  CSPGO_BASE_PROF_MERGER=m4_normalize("
+      ${LLVM_PROFDATA} merge
+          -output=\"\$(shell pwd)/cspgo-profiles/base.profclangd\"
+          \"\$(shell pwd)\"/cspgo-profiles/base/*.profclangr
+  ")
+  CSPGO_FINAL_PROF_MERGER=m4_normalize("
+      ${LLVM_PROFDATA} merge
+          -output=\"\$(shell pwd)/cspgo-profiles/combined.profclangd\"
+          \"\$(shell pwd)\"/cspgo-profiles/base.profclangd
+          \"\$(shell pwd)\"/cspgo-profiles/cs/*.profclangr
+  ")
+  CSPGO_BASE_PROF_FILE="LLVM_PROFILE_FILE=\"\$(shell pwd)/cspgo-profiles/base/code-%p.profclangr\""
+  CSPGO_CS_PROF_FILE="LLVM_PROFILE_FILE=\"\$(shell pwd)/cspgo-profiles/cs/code-%p.profclangr\""
+fi
 
 # BOLT optimization. Always configured after PGO since it always runs after PGO.
 Py_BOLT='false'

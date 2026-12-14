@@ -60,6 +60,13 @@ LLVM_PROF_MERGER=@LLVM_PROF_MERGER@
 LLVM_PROF_SHOW=@LLVM_PROF_SHOW@
 LLVM_PROF_FILE=@LLVM_PROF_FILE@
 LLVM_PROF_ERR=@LLVM_PROF_ERR@
+CSPGO_BASE_PROF_GEN_FLAG=@CSPGO_BASE_PROF_GEN_FLAG@
+CSPGO_CS_PROF_GEN_FLAG=@CSPGO_CS_PROF_GEN_FLAG@
+CSPGO_FINAL_PROF_USE_FLAG=@CSPGO_FINAL_PROF_USE_FLAG@
+CSPGO_BASE_PROF_MERGER=@CSPGO_BASE_PROF_MERGER@
+CSPGO_FINAL_PROF_MERGER=@CSPGO_FINAL_PROF_MERGER@
+CSPGO_BASE_PROF_FILE=@CSPGO_BASE_PROF_FILE@
+CSPGO_CS_PROF_FILE=@CSPGO_CS_PROF_FILE@
 DTRACE=         @DTRACE@
 DFLAGS=         @DFLAGS@
 DTRACE_HEADERS= @DTRACE_HEADERS@
@@ -901,6 +908,54 @@ profile-opt: profile-run-stamp
 	@echo "Rebuilding with profile guided optimizations:"
 	-rm -f profile-clean-stamp
 	$(MAKE) @DEF_MAKE_RULE@ CFLAGS_NODIST="$(CFLAGS_NODIST) $(PGO_PROF_USE_FLAG)" LDFLAGS_NODIST="$(LDFLAGS_NODIST)"
+
+.PHONY: clean-cspgo
+clean-cspgo:
+	rm -rf cspgo-profiles
+	rm -f cspgo-base-profile-gen
+	rm -f cspgo-base-profile-run
+	rm -f cspgo-cs-profile-gen
+	rm -f cspgo-cs-profile-run
+	rm -f cspgo-final-profile
+
+cspgo-clean-stamp:
+	$(MAKE) clean-profile
+	touch $@
+
+cspgo-base-profile-gen: cspgo-clean-stamp
+	@echo "Building for base profile generation:"
+	$(MAKE) @DEF_MAKE_RULE@ CFLAGS_NODIST="$(CFLAGS_NODIST) $(CSPGO_BASE_PROF_GEN_FLAG)" LDFLAGS_NODIST="$(LDFLAGS_NODIST) $(CSPGO_BASE_PROF_GEN_FLAG)" LIBS="$(LIBS)"
+	touch $@
+
+cspgo-base-profile-run: cspgo-base-profile-gen
+	@echo "Running code to generate base profile data (this can take a while):"
+	$(CSPGO_BASE_PROF_FILE) $(RUNSHARED) ./$(BUILDPYTHON) $(PROFILE_TASK)
+	$(CSPGO_BASE_PROF_MERGER)
+	$(MAKE) clean-retain-profile
+	touch $@
+
+cspgo-cs-profile-gen: cspgo-base-profile-run
+	@echo "Building for context-sensitive profile generation:"
+	$(MAKE) @DEF_MAKE_RULE@ CFLAGS_NODIST="$(CFLAGS_NODIST) $(CSPGO_CS_PROF_GEN_FLAG)" LDFLAGS_NODIST="$(LDFLAGS_NODIST) $(CSPGO_CS_PROF_GEN_FLAG)" LIBS="$(LIBS)"
+	touch $@
+
+cspgo-cs-profile-run: cspgo-cs-profile-gen
+	@echo "Running code to generate context-sensitive profile data (this can take a while):"
+	$(CSPGO_CS_PROF_FILE) $(RUNSHARED) ./$(BUILDPYTHON) $(PROFILE_TASK)
+	$(MAKE) clean-retain-profile
+	touch $@
+
+cspgo-final-profile: cspgo-base-profile-run cspgo-cs-profile-run
+	$(CSPGO_FINAL_PROF_MERGER)
+	touch $@
+
+# Compile Python binary with clang's context-sensitive profile guided
+# optimization
+.PHONY: cspgo-opt
+cspgo-opt: cspgo-final-profile
+	@echo "Building with cspgo optimizations"
+	-rm cspgo-clean-stamp
+	$(MAKE) @DEF_MAKE_RULE@ CFLAGS_NODIST="$(CFLAGS_NODIST) $(CSPGO_FINAL_PROF_USE_FLAG)" LDFLAGS_NODIST="$(LDFLAGS_NODIST)"
 
 # List of binaries that BOLT runs on.
 BOLT_BINARIES := @BOLT_BINARIES@
@@ -3429,6 +3484,7 @@ clean-retain-profile: pycremoval
 profile-removal:
 	find . -name '*.gc??' -exec rm -f {} ';'
 	find . -name '*.profclang?' -exec rm -f {} ';'
+	find . -name '*.profraw' -exec rm -f {} ';'
 	find . -name '*.dyn' -exec rm -f {} ';'
 	rm -f $(COVERAGE_INFO)
 	rm -rf $(COVERAGE_REPORT)
@@ -3436,8 +3492,10 @@ profile-removal:
 	rm -f profile-bolt-stamp
 
 .PHONY: clean-profile
-clean-profile: clean-retain-profile clean-bolt
-	@if test @DEF_MAKE_ALL_RULE@ = profile-opt -o @DEF_MAKE_ALL_RULE@ = bolt-opt; then \
+clean-profile: clean-retain-profile clean-bolt clean-cspgo
+	@if test @DEF_MAKE_ALL_RULE@ = profile-opt \
+	    -o @DEF_MAKE_ALL_RULE@ = cspgo-opt \
+	    -o @DEF_MAKE_ALL_RULE@ = bolt-opt; then \
 		rm -f profile-gen-stamp profile-clean-stamp; \
 		$(MAKE) profile-removal; \
 	fi
